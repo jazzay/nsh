@@ -5938,3 +5938,70 @@ fn generated_into_the_app_s_workspace_the_crates_are_plain_members() {
     assert!(gpui.contains(&native), "{gpui}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// In the app's workspace, an iOS crate's committed `build.rs` is one
+/// constant script, and what a build links with (the crates' arguments,
+/// the simulated entitlements) is written to a directory under
+/// `<app>/.nsh` that the script reads through `NSH_IOS_LINK_ARGS`.
+#[test]
+fn in_the_app_s_workspace_ios_links_from_files_outside_the_crates() {
+    let dir = std::env::temp_dir().join(format!("nsh-cargo-ios-link-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let native = dir.join("native");
+    write_crate(&native, "app-native", "", "");
+    let mut app = app(&dir, &[("app-native", native)], None);
+    app.cargo_root = Some(dir.clone());
+    app.workspace = dir.join("nsh/app");
+    app.write_workspace().unwrap();
+    for crate_dir in ["ios-host", "ios-app"] {
+        let script = fs::read_to_string(app.workspace.join(crate_dir).join("build.rs")).unwrap();
+        assert_eq!(script, super::MEMBER_LINK_RS);
+    }
+
+    let mut meta = crate::module_meta::ModuleMeta::default();
+    meta.ios_linker_args.push("-ObjC".to_owned());
+    let link = app
+        .cache()
+        .join("ios/nsh-app-app-native-ios-host-aarch64-apple-ios-sim");
+    app.prepare_ios_link_in(
+        &link,
+        super::IosBinary::Host,
+        "aarch64-apple-ios-sim",
+        None,
+        &meta,
+    )
+    .unwrap();
+    let xcent = link.join("simulator.xcent");
+    assert!(xcent.is_file());
+    assert!(!link.join("build.rs").exists());
+    let args = fs::read_to_string(link.join(super::LINK_ARGS_FILE)).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args[1], "-sectcreate");
+    assert_eq!(args[7], xcent.to_string_lossy());
+    assert_eq!(args.last(), Some(&"-ObjC"));
+    // A device build: no entitlements.
+    app.prepare_ios_link_in(
+        &link,
+        super::IosBinary::Host,
+        "aarch64-apple-ios",
+        None,
+        &meta,
+    )
+    .unwrap();
+    assert!(!xcent.exists());
+    assert_eq!(
+        fs::read_to_string(link.join(super::LINK_ARGS_FILE)).unwrap(),
+        "-ObjC\n"
+    );
+    assert!(!app.workspace.join("ios-host/simulator.xcent").exists());
+
+    // `nsh package` writes the runner it builds alone: a release runner's
+    // `main.rs` stays as that runner's last package wrote it.
+    fs::write(app.workspace.join("ios-app/main.rs"), "kept").unwrap();
+    app.write_release_runners().unwrap();
+    assert_eq!(
+        fs::read_to_string(app.workspace.join("ios-app/main.rs")).unwrap(),
+        "kept"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

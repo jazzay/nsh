@@ -604,7 +604,15 @@ impl RustApp {
     /// [`set_runner_parts`] chose the parts of `nsh/base` they register:
     /// the workspace of an app with crates is written before `nsh package`
     /// knows what its bundle imports.
+    ///
+    /// Committed in the app's workspace, each is written only by the
+    /// package that builds it ([`Self::host`]): the parts differ by target
+    /// (another entry, other imports), and one target's package would
+    /// otherwise rewrite the others' runners.
     pub(crate) fn write_release_runners(&self) -> anyhow::Result<()> {
+        if self.cargo_root.is_some() {
+            return Ok(());
+        }
         for (dir, lib) in [
             ("ios-app", "nsh-ios-app"),
             ("linux-app", "nsh-linux-app"),

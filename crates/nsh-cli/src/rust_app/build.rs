@@ -59,6 +59,75 @@ pub(super) fn write_link_args(
     write(&dir.join("build.rs"), &script)
 }
 
+/// The variable naming the file of linker arguments [`MEMBER_LINK_RS`]
+/// passes ([`write_link_args_file`]).
+pub(super) const LINK_ARGS_ENV: &str = "NSH_IOS_LINK_ARGS";
+
+/// The file of linker arguments [`write_link_args_file`] writes.
+pub(super) const LINK_ARGS_FILE: &str = "link-args";
+
+/// The `build.rs` of an iOS crate generated into the app's own workspace
+/// ([`RustApp::cargo_root`]): committed, so the same on every build and
+/// machine. What [`write_link_args`] writes into it per build, it reads
+/// from the file [`LINK_ARGS_ENV`] names, which nsh writes under
+/// `<app>/.nsh` ([`write_link_args_file`]). A plain `cargo build` sets no
+/// such file and links with no added arguments.
+pub(super) const MEMBER_LINK_RS: &str = "\
+//! The linker arguments nsh lists for this build (`NSH_IOS_LINK_ARGS`): those the app's crates
+//! declare (`[package.metadata.nsh.ios.linkerArgs]`) and, for iOS Simulator targets, the
+//! simulated entitlements section (`cargo:rustc-link-arg-bins`).
+fn main() {
+    println!(\"cargo:rerun-if-changed=build.rs\");
+    println!(\"cargo:rerun-if-env-changed=NSH_IOS_LINK_ARGS\");
+    let Some(file) = std::env::var_os(\"NSH_IOS_LINK_ARGS\") else {
+        return;
+    };
+    println!(\"cargo:rerun-if-changed={}\", std::path::Path::new(&file).display());
+    let arguments = std::fs::read_to_string(&file).expect(\"read NSH_IOS_LINK_ARGS\");
+    for argument in arguments.lines().filter(|a| !a.is_empty()) {
+        // A file it names (the entitlements) is an input of the link too.
+        if std::path::Path::new(argument).is_file() {
+            println!(\"cargo:rerun-if-changed={argument}\");
+        }
+        println!(\"cargo:rustc-link-arg-bins={argument}\");
+    }
+}
+";
+
+/// [`write_link_args`] for [`MEMBER_LINK_RS`]: the arguments, one per
+/// line, in `dir/`[`LINK_ARGS_FILE`], with [`SIMULATOR_ENTITLEMENTS_FILE`]
+/// in `dir` too.
+pub(super) fn write_link_args_file(
+    dir: &Path,
+    args: &[String],
+    simulator_entitlements: bool,
+) -> anyhow::Result<()> {
+    let mut lines: Vec<String> = Vec::new();
+    if simulator_entitlements {
+        lines.extend(
+            [
+                "-Xlinker",
+                "-sectcreate",
+                "-Xlinker",
+                "__TEXT",
+                "-Xlinker",
+                "__entitlements",
+                "-Xlinker",
+            ]
+            .map(str::to_owned),
+        );
+        lines.push(
+            dir.join(SIMULATOR_ENTITLEMENTS_FILE)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    lines.extend(args.iter().cloned());
+    let mut text = lines.join("\n");
+    text.push('\n');
+    write(&dir.join(LINK_ARGS_FILE), &text)
+}
+
 impl RustApp {
     /// The target directory: `CARGO_TARGET_DIR` when it is set, as for any
     /// Cargo build (a directory several checkouts or CI jobs share), else
@@ -132,7 +201,9 @@ impl RustApp {
     }
 
     /// Writes `dir/build.rs` (and, for iOS Simulator triples only,
-    /// `dir/simulator.xcent`) for `kind` linked against `triple`.
+    /// `dir/simulator.xcent`) for `kind` linked against `triple`; for a
+    /// crate in the app's workspace, `dir/`[`LINK_ARGS_FILE`] instead of
+    /// `build.rs`, `dir` being under `<app>/.nsh`.
     ///
     /// Keeping `simulator.xcent` inside the generated member directory lets
     /// `BuiltOnce` hash its exact contents automatically and lets `build.rs`
@@ -172,12 +243,15 @@ impl RustApp {
                 .context("encode iOS simulator entitlements")?;
             let xml = String::from_utf8(xml).context("iOS simulator entitlements is UTF-8")?;
             write(&xcent, &xml)?;
-            write_link_args(dir, &meta.ios_linker_args, true)?;
         } else {
             let _ = fs::remove_file(&xcent);
-            write_link_args(dir, &meta.ios_linker_args, false)?;
         }
-        Ok(())
+        let simulator = crate::apple::is_ios_simulator_triple(triple);
+        if self.cargo_root.is_some() {
+            write_link_args_file(dir, &meta.ios_linker_args, simulator)
+        } else {
+            write_link_args(dir, &meta.ios_linker_args, simulator)
+        }
     }
 
     pub(super) fn build_with(
@@ -220,7 +294,17 @@ impl RustApp {
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
                 .and_then(|identity| identity.id.clone());
+            // A committed crate keeps its constant `build.rs` ([`MEMBER_LINK_RS`]):
+            // what this build links with goes to `<app>/.nsh`, per package and target.
+            let dir = if member {
+                self.cache().join("ios").join(format!("{package}-{triple}"))
+            } else {
+                dir
+            };
             self.prepare_ios_link_in(&dir, kind, triple, package_id.as_deref(), &meta)?;
+            if member {
+                cmd.env(LINK_ARGS_ENV, dir.join(LINK_ARGS_FILE));
+            }
         }
         cmd.arg("build")
             .arg("--manifest-path")

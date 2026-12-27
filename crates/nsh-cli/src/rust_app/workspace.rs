@@ -692,13 +692,7 @@ incremental = false
                 self.root_fn(&cfg, root),
             ),
         )?;
-        // The app's crates' linker arguments and simulator entitlements are
-        // written before each build ([`RustApp::build_with`]); leave an
-        // existing script in place so repeated builds keep its mtime.
-        if dir == "rust-ios" && !ws.join(dir).join("build.rs").exists() {
-            write_link_args(&ws.join(dir), &[], false)?;
-        }
-        Ok(())
+        self.write_link_script(ws, dir)
     }
 
     /// Whether one of the app's own crates (`nsh.json` `"rust"` or
@@ -941,7 +935,7 @@ opt-level = \"s\"
         rust: bool,
     ) -> anyhow::Result<Option<crate::runtime::WebRuntime>> {
         const WASM: &str = "wasm32-unknown-unknown";
-        let out = self.workspace.join("web-runtime");
+        let out = self.cache().join("web-runtime");
         let wasm = out.join(web_runtime_file(kind, rust));
         // The module's wasm-bindgen glue, when the app's crates call JS
         // through wasm-bindgen (`crate::bindgen`).
@@ -1441,8 +1435,16 @@ opt-level = \"s\"
     /// The app's crates' linker arguments and simulator entitlements are
     /// written before each build ([`RustApp::build_with`]); leave an
     /// existing script in place so repeated builds keep its mtime.
+    /// In the app's workspace, the script is a constant one, written as any
+    /// other generated file ([`MEMBER_LINK_RS`]).
     pub(super) fn write_link_script(&self, ws: &Path, dir: &str) -> anyhow::Result<()> {
-        if dir.starts_with("ios") && !ws.join(dir).join("build.rs").exists() {
+        if !(dir.starts_with("ios") || dir == "rust-ios") {
+            return Ok(());
+        }
+        if self.cargo_dir(ws) != ws {
+            return write(&ws.join(dir).join("build.rs"), MEMBER_LINK_RS);
+        }
+        if !ws.join(dir).join("build.rs").exists() {
             write_link_args(&ws.join(dir), &[], false)?;
         }
         Ok(())
