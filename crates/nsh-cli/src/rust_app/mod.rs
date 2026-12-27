@@ -370,6 +370,11 @@ impl RustApp {
     /// Its binaries' names, after the app ([`bin_name`]), so they do not
     /// clash with the app's own binaries in its `target`.
     fn bin(&self, what: &str) -> String {
+        // In the app's own workspace, after its folder there (`nsh/<app>`):
+        // apps sharing the workspace's crates share its packages and target.
+        if self.cargo_root.is_some() {
+            return member_bin_name(&self.workspace, what);
+        }
         let packages: Vec<&str> = self.crates.iter().map(|c| c.package.as_str()).collect();
         bin_name(&packages, what)
     }

@@ -773,13 +773,13 @@ pub(crate) fn of(
     };
     // Generated into the app's own workspace, which Cargo reads for the
     // app's crates from here on.
-    let cargo_root = cargo_root(dir, &config)?;
+    let cargo_root = cargo_root(&config, &crates)?;
     let platforms = platforms(&config)?;
     let members = cargo_root
         .as_ref()
         .map(|root| root.join("nsh").join(dir.file_name().unwrap_or_default()));
     if let Some(members) = &members {
-        write_first_member(members, &crates)?;
+        write_first_member(members)?;
     }
     // nsh's crates come from where the app's own crates take them; an
     // nshm's requirement on them is patched to that place. An app with
@@ -911,23 +911,45 @@ pub(crate) fn of(
     Ok(Some(app))
 }
 
-/// The root of the app's own Cargo workspace when `config` (`nsh.json` of
-/// the app in `dir`) says `"cargoWorkspace": true`: the generated crates are
-/// then its members, `nsh/<app>/<crate>`, which it lists (`"nsh/*/*"`).
-/// It is the workspace Cargo finds for `dir`.
+/// The root of the app's own Cargo workspace when `config` (`nsh.json`)
+/// says `"cargoWorkspace": true`: the generated crates are then its
+/// members, `nsh/<app>/<crate>`, which it lists (`"nsh/*/*"`). It is the
+/// workspace of the app's `"rust"` crates, `crates`, which need one: an
+/// app may use crates of another app's directory, and their workspace
+/// already resolves them.
 pub(super) fn cargo_root(
-    dir: &Path,
     config: &serde_json::Value,
+    crates: &[AppCrate],
 ) -> anyhow::Result<Option<PathBuf>> {
     match config.get("cargoWorkspace") {
         None | Some(serde_json::Value::Bool(false)) => Ok(None),
         Some(serde_json::Value::Bool(true) | serde_json::Value::Object(_)) => {
-            owning_workspace_root(dir).map(Some).with_context(|| {
-                format!(
-                    "nsh.json: \"cargoWorkspace\": no Cargo workspace at or above {}",
-                    dir.display()
-                )
-            })
+            let mut roots = Vec::new();
+            for c in crates {
+                let root = owning_workspace_root(&c.dir).with_context(|| {
+                    format!(
+                        "nsh.json: \"cargoWorkspace\": no Cargo workspace at or above the crate {}",
+                        c.dir.display()
+                    )
+                })?;
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            match roots.as_slice() {
+                [root] => Ok(Some(root.clone())),
+                [] => bail!(
+                    "nsh.json: \"cargoWorkspace\" generates into the Cargo workspace of the app's \"rust\" crates, and it lists none"
+                ),
+                _ => bail!(
+                    "nsh.json: \"cargoWorkspace\": the app's \"rust\" crates belong to different Cargo workspaces ({}): list crates of one",
+                    roots
+                        .iter()
+                        .map(|r| r.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            }
         }
         Some(_) => bail!(
             "nsh.json: \"cargoWorkspace\" is true, false or {{ \"platforms\": [\"macos\", …] }}"
@@ -986,7 +1008,7 @@ pub(super) fn platform_of(dir: &str) -> Option<Os> {
 /// the app's crates among it, before the generated crates are written. It
 /// is the describing program's, which [`RustApp::write_describe`] writes
 /// over.
-pub(super) fn write_first_member(ws: &Path, crates: &[AppCrate]) -> anyhow::Result<()> {
+pub(super) fn write_first_member(ws: &Path) -> anyhow::Result<()> {
     let written = fs::read_dir(ws).is_ok_and(|entries| {
         entries
             .flatten()
@@ -995,8 +1017,7 @@ pub(super) fn write_first_member(ws: &Path, crates: &[AppCrate]) -> anyhow::Resu
     if written {
         return Ok(());
     }
-    let packages: Vec<&str> = crates.iter().map(|c| c.package.as_str()).collect();
-    let name = bin_name(&packages, "describe");
+    let name = member_bin_name(ws, "describe");
     write(&ws.join("describe/main.rs"), "fn main() {}\n")?;
     write(
         &ws.join("describe/Cargo.toml"),
@@ -1004,6 +1025,17 @@ pub(super) fn write_first_member(ws: &Path, crates: &[AppCrate]) -> anyhow::Resu
             "[package]\nname = {name:?}\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
              [[bin]]\nname = {name:?}\npath = \"main.rs\"\n"
         ),
+    )
+}
+
+/// The name of a generated crate in `ws`, the app's folder of them in its
+/// own workspace (`nsh/<app>`): [`bin_name`] after the folder, so two apps
+/// using the same crates (`"rust": "../studio-app"`) have packages and
+/// binaries of their own there.
+pub(super) fn member_bin_name(ws: &Path, what: &str) -> String {
+    bin_name(
+        &[&ws.file_name().unwrap_or_default().to_string_lossy()],
+        what,
     )
 }
 

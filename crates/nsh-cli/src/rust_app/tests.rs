@@ -5837,33 +5837,72 @@ fn workspace_carries_the_apps_patch_tables() {
 }
 
 /// `"cargoWorkspace": true` (or an object, listing targets) makes the
-/// generated crates members of the workspace Cargo finds for the app;
-/// anything else is refused.
+/// generated crates members of the workspace of the app's `"rust"` crates,
+/// in the app's directory or another app's; crates of no workspace or of
+/// several, and anything but `true`, `false` or an object, are refused.
 #[test]
-fn the_cargo_workspace_is_the_one_cargo_finds_for_the_app() {
+fn the_cargo_workspace_is_the_one_of_the_app_s_crates() {
     let dir = std::env::temp_dir().join(format!("nsh-cargo-workspace-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let app = dir.join("apps/grove");
-    fs::create_dir_all(&app).unwrap();
+    let studio = dir.join("prototypes/studio-app");
+    fs::create_dir_all(&studio).unwrap();
+    // Only the crates count: the app may be their directory (grove-app) or
+    // use them from another app's (`"rust": "../studio-app"`).
+    let own = [AppCrate::new("studio-app".into(), studio.clone())];
     let on = serde_json::json!({ "cargoWorkspace": true });
-    assert!(super::cargo_root(&app, &on).is_err());
+    assert!(super::cargo_root(&on, &own).is_err());
     fs::write(
-        dir.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"nsh/*/*\"]\n",
+        studio.join("Cargo.toml"),
+        "[package]\nname = \"studio-app\"\n\n[workspace]\nmembers = [\"nsh/*/*\"]\n",
     )
     .unwrap();
-    assert_eq!(super::cargo_root(&app, &on).unwrap(), Some(dir.clone()));
+    // A workspace above it (the repository's) is not the crate's.
+    fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+    assert_eq!(super::cargo_root(&on, &own).unwrap(), Some(studio.clone()));
     let listed = serde_json::json!({ "cargoWorkspace": { "platforms": ["macos"] } });
-    assert_eq!(super::cargo_root(&app, &listed).unwrap(), Some(dir.clone()));
+    assert_eq!(
+        super::cargo_root(&listed, &own).unwrap(),
+        Some(studio.clone())
+    );
     for off in [
         serde_json::json!({}),
         serde_json::json!({ "cargoWorkspace": false }),
     ] {
-        assert_eq!(super::cargo_root(&app, &off).unwrap(), None);
+        assert_eq!(super::cargo_root(&off, &own).unwrap(), None);
     }
     let path = serde_json::json!({ "cargoWorkspace": "." });
-    assert!(super::cargo_root(&app, &path).is_err());
+    assert!(super::cargo_root(&path, &own).is_err());
+    assert!(super::cargo_root(&on, &[]).is_err());
+
+    let core = dir.join("prototypes/studio-core");
+    fs::create_dir_all(&core).unwrap();
+    fs::write(
+        core.join("Cargo.toml"),
+        "[package]\nname = \"studio-core\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    let two = [
+        own[0].clone(),
+        AppCrate::new("studio-core".into(), core.clone()),
+    ];
+    let error = format!("{:#}", super::cargo_root(&on, &two).unwrap_err());
+    assert!(error.contains("different Cargo workspaces"), "{error}");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Apps generated into one workspace each name their crates after their
+/// folder there, so their packages and binaries never clash.
+#[test]
+fn apps_sharing_a_workspace_name_their_crates_after_their_folders() {
+    let root = Path::new("/w/prototypes/studio-app");
+    assert_eq!(
+        super::member_bin_name(&root.join("nsh/studio-app"), "macos-host"),
+        "nsh-app-studio-app-macos-host"
+    );
+    assert_eq!(
+        super::member_bin_name(&root.join("nsh/groove-app"), "macos-host"),
+        "nsh-app-groove-app-macos-host"
+    );
 }
 
 /// The generated crates name the app's by paths relative to them, with
@@ -5901,12 +5940,9 @@ fn generated_into_the_app_s_workspace_the_crates_are_plain_members() {
     app.watched = vec![dir.clone()];
     let ws = app.workspace.clone();
 
-    super::write_first_member(&ws, &app.crates).unwrap();
+    super::write_first_member(&ws).unwrap();
     let first = fs::read_to_string(ws.join("describe/Cargo.toml")).unwrap();
-    assert!(
-        first.contains("name = \"nsh-app-app-native-describe\""),
-        "{first}"
-    );
+    assert!(first.contains("name = \"nsh-app-app-describe\""), "{first}");
     app.write_workspace().unwrap();
     assert_eq!(app.manifest(), dir.join("Cargo.toml"));
     for file in ["Cargo.toml", "Cargo.lock", "hack"] {
@@ -5925,7 +5961,7 @@ fn generated_into_the_app_s_workspace_the_crates_are_plain_members() {
 
     // Members there already: nothing written over them.
     fs::write(ws.join("describe/main.rs"), "kept").unwrap();
-    super::write_first_member(&ws, &app.crates).unwrap();
+    super::write_first_member(&ws).unwrap();
     assert_eq!(
         fs::read_to_string(ws.join("describe/main.rs")).unwrap(),
         "kept"
@@ -6049,7 +6085,7 @@ fn in_the_app_s_workspace_ios_links_from_files_outside_the_crates() {
     meta.ios_linker_args.push("-ObjC".to_owned());
     let link = app
         .cache()
-        .join("ios/nsh-app-app-native-ios-host-aarch64-apple-ios-sim");
+        .join("ios/nsh-app-app-ios-host-aarch64-apple-ios-sim");
     app.prepare_ios_link_in(
         &link,
         super::IosBinary::Host,
