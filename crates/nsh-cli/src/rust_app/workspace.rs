@@ -20,6 +20,18 @@ pub(crate) fn write(path: &Path, contents: &str) -> anyhow::Result<()> {
         .with_context(|| format!("write {}", path.display()))
 }
 
+/// Removes the generated crate `dir` of `ws`, if there, for a target the
+/// app's workspace no longer lists ([`RustApp::writes`]): its `nsh/*/*`
+/// glob would keep it a member otherwise.
+fn remove_crate(ws: &Path, dir: &str) -> anyhow::Result<()> {
+    match fs::remove_dir_all(ws.join(dir)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("remove {}", ws.join(dir).display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Settles [`write`]'s `partial` once written and renamed over `path`:
 /// when that failed, `partial` is removed, and a refusal for permission
 /// (on Windows, a rename onto `path` held open without delete sharing,
@@ -180,6 +192,10 @@ incremental = false
             ("windows-host", "nsh-windows-host", "development host"),
             ("windows-app", "nsh-windows-app", "release runner"),
         ] {
+            if !self.writes(dir) {
+                remove_crate(ws, dir)?;
+                continue;
+            }
             // A release runner's `main.rs` names the parts of `nsh/base` it
             // registers, which `nsh package` chooses after this
             // ([`set_runner_parts`]): an existing one stays as the last
@@ -189,58 +205,66 @@ incremental = false
             // fat-LTO runner each time (#5362).
             self.write_host(ws, dir, lib, what, !dir.ends_with("-app"))?;
         }
-        self.write_web(ws)?;
+        if self.writes("web") {
+            self.write_web(ws)?;
+        } else {
+            remove_crate(ws, "web")?;
+        }
         if let Some(root) = &self.root {
             self.write_rust_runners(ws, root)?;
         }
-        // Its features forward to the platform crate's, with no crate's
-        // defaults, so `nsh package` can build the release library with
-        // only those the app uses ([`runner_feature_args`]); by default,
-        // and for development (`dev`), all of them.
-        let all = runner_features("nsh-platform-android");
-        let forward: String = all
-            .iter()
-            .map(|f| format!("{f} = [\"nsh-platform-android/{f}\"]\n"))
-            .collect();
-        let default = all
-            .iter()
-            .map(|f| format!("{f:?}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let off = ", default-features = false";
-        write(
-            &ws.join("android/Cargo.toml"),
-            &format!(
-                "{}\n[lib]\nname = {:?}\npath = \"lib.rs\"\ncrate-type = [\"cdylib\"]\n\n\
-                 [features]\ndefault = [{default}]\ndev = [\"nsh-platform-android/dev\"]\n{forward}\n\
-                 [dependencies]\nnsh-core = {}\nnsh-platform-android = {}\nnsh-base = {}\n{app}\n",
-                package("android"),
-                self.android_lib(false),
-                src("nsh-core"),
-                self.nsh.dep("nsh-platform-android", off),
-                self.nsh.dep("nsh-base", off),
-            ),
-        )?;
-        write(&ws.join("android/build.rs"), ANDROID_BUILD_RS)?;
-        let android = "#[cfg(target_os = \"android\")]\n";
-        // A Rust app's root, which the development library runs when a
-        // test session says so (`nsh test --target android`).
-        let root = match &self.root {
-            Some(root) => format!(
-                "{android}nsh::root!(app_root());\n{}",
-                self.root_fn(android, root)
-            ),
-            None => String::new(),
-        };
-        write(
-            &ws.join("android/lib.rs"),
-            &format!(
-                "//! The app's `libnsh.so`: the Android runtime with `nsh/base` and the\n//! app's Rust components.\n\n\
-                 {android}nsh::ui_sets!({sets});\n{android}nsh::components!(app_components);\n{root}{}{}",
-                self.app_sets(android),
-                self.app_components(android, "nsh", "android"),
-            ),
-        )?;
+        if self.writes("android") {
+            // Its features forward to the platform crate's, with no crate's
+            // defaults, so `nsh package` can build the release library with
+            // only those the app uses ([`runner_feature_args`]); by default,
+            // and for development (`dev`), all of them.
+            let all = runner_features("nsh-platform-android");
+            let forward: String = all
+                .iter()
+                .map(|f| format!("{f} = [\"nsh-platform-android/{f}\"]\n"))
+                .collect();
+            let default = all
+                .iter()
+                .map(|f| format!("{f:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let off = ", default-features = false";
+            write(
+                &ws.join("android/Cargo.toml"),
+                &format!(
+                    "{}\n[lib]\nname = {:?}\npath = \"lib.rs\"\ncrate-type = [\"cdylib\"]\n\n\
+                     [features]\ndefault = [{default}]\ndev = [\"nsh-platform-android/dev\"]\n{forward}\n\
+                     [dependencies]\nnsh-core = {}\nnsh-platform-android = {}\nnsh-base = {}\n{app}\n",
+                    package("android"),
+                    self.android_lib(false),
+                    src("nsh-core"),
+                    self.nsh.dep("nsh-platform-android", off),
+                    self.nsh.dep("nsh-base", off),
+                ),
+            )?;
+            write(&ws.join("android/build.rs"), ANDROID_BUILD_RS)?;
+            let android = "#[cfg(target_os = \"android\")]\n";
+            // A Rust app's root, which the development library runs when a
+            // test session says so (`nsh test --target android`).
+            let root = match &self.root {
+                Some(root) => format!(
+                    "{android}nsh::root!(app_root());\n{}",
+                    self.root_fn(android, root)
+                ),
+                None => String::new(),
+            };
+            write(
+                &ws.join("android/lib.rs"),
+                &format!(
+                    "//! The app's `libnsh.so`: the Android runtime with `nsh/base` and the\n//! app's Rust components.\n\n\
+                     {android}nsh::ui_sets!({sets});\n{android}nsh::components!(app_components);\n{root}{}{}",
+                    self.app_sets(android),
+                    self.app_components(android, "nsh", "android"),
+                ),
+            )?;
+        } else {
+            remove_crate(ws, "android")?;
+        }
         self.share_nsh(ws);
         self.unify_features(ws);
         Ok(())

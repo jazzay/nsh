@@ -210,6 +210,29 @@ impl RustApp {
             None => self.workspace.clone(),
         }
     }
+
+    /// Whether the generated crate in `dir` (`macos-host`, `web`, …) is
+    /// written: one of a target the app's workspace leaves out
+    /// ([`Self::platforms`]) is not, so Cargo never resolves its packages.
+    fn writes(&self, dir: &str) -> bool {
+        match (&self.platforms, platform_of(dir)) {
+            (Some(platforms), Some(os)) => platforms.contains(&os),
+            _ => true,
+        }
+    }
+
+    /// Fails for a target whose crates the app's workspace leaves out
+    /// ([`Self::platforms`]): its host or runtime has nothing to build from.
+    pub(crate) fn require_platform(&self, os: nsh_core::platform::Os) -> anyhow::Result<()> {
+        match &self.platforms {
+            Some(platforms) if !platforms.contains(&os) => bail!(
+                "the app's Cargo workspace has no crates for {0}: add \"{0}\" to \
+                 nsh.json \"cargoWorkspace.platforms\" to build for it",
+                os.name()
+            ),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The app of this command, if it has Rust crates of its own.
@@ -249,6 +272,9 @@ pub(crate) struct RustApp {
     /// (`<root>/nsh/<app>/<crate>`): no workspace manifest, lock, target
     /// directory, profiles or hack of nsh's, only the app workspace's.
     cargo_root: Option<PathBuf>,
+    /// The targets whose crates the app's own workspace keeps
+    /// (`"cargoWorkspace": { "platforms": […] }`); `None`: every target's.
+    platforms: Option<Vec<nsh_core::platform::Os>>,
     /// Where nsh's crates come from.
     nsh: Nsh,
     /// The crates `nsh.json` `"rust"` lists, in its order, then its nshm

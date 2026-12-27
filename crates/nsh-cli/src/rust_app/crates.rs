@@ -1,5 +1,7 @@
 //! The app's crates and nsh's: where they come from, their dependencies and how they are retargeted.
 
+use nsh_core::platform::Os;
+
 use super::*;
 
 /// A crate of the app (`nsh.json` `"rust"`).
@@ -687,6 +689,7 @@ pub(crate) fn runner_only(entry: &Path) -> anyhow::Result<RustApp> {
         dir: dir.to_owned(),
         workspace: dir.join(".nsh/rust"),
         cargo_root: None,
+        platforms: None,
         nsh,
         crates: Vec::new(),
         watched,
@@ -723,6 +726,7 @@ pub(crate) fn for_crate(
         dir: dir.to_owned(),
         workspace: dir.join(".nsh/rust-describe"),
         cargo_root: None,
+        platforms: None,
         nsh,
         crates,
         watched,
@@ -770,6 +774,7 @@ pub(crate) fn of(
     // Generated into the app's own workspace, which Cargo reads for the
     // app's crates from here on.
     let cargo_root = cargo_root(dir, &config)?;
+    let platforms = platforms(&config)?;
     let members = cargo_root
         .as_ref()
         .map(|root| root.join("nsh").join(dir.file_name().unwrap_or_default()));
@@ -876,6 +881,7 @@ pub(crate) fn of(
         dir: dir.to_owned(),
         workspace,
         cargo_root,
+        platforms,
         nsh,
         crates,
         watched,
@@ -915,7 +921,7 @@ pub(super) fn cargo_root(
 ) -> anyhow::Result<Option<PathBuf>> {
     match config.get("cargoWorkspace") {
         None | Some(serde_json::Value::Bool(false)) => Ok(None),
-        Some(serde_json::Value::Bool(true)) => {
+        Some(serde_json::Value::Bool(true) | serde_json::Value::Object(_)) => {
             owning_workspace_root(dir).map(Some).with_context(|| {
                 format!(
                     "nsh.json: \"cargoWorkspace\": no Cargo workspace at or above {}",
@@ -923,8 +929,55 @@ pub(super) fn cargo_root(
                 )
             })
         }
-        Some(_) => bail!("nsh.json: \"cargoWorkspace\" is true or false"),
+        Some(_) => bail!(
+            "nsh.json: \"cargoWorkspace\" is true, false or {{ \"platforms\": [\"macos\", …] }}"
+        ),
     }
+}
+
+/// The targets a generated crate can be for, by their `--target` names.
+const PLATFORMS: [Os; 6] = [
+    Os::MacOs,
+    Os::Ios,
+    Os::Linux,
+    Os::Windows,
+    Os::Android,
+    Os::Web,
+];
+
+/// The targets whose crates the app's own workspace keeps, when `config`
+/// (`nsh.json`) lists them: `"cargoWorkspace": { "platforms": […] }`.
+/// `None`: every target's.
+pub(super) fn platforms(config: &serde_json::Value) -> anyhow::Result<Option<Vec<Os>>> {
+    let Some(list) = config
+        .get("cargoWorkspace")
+        .and_then(|c| c.get("platforms"))
+    else {
+        return Ok(None);
+    };
+    let names = PLATFORMS.map(Os::name).join(", ");
+    let what = || format!("nsh.json: \"cargoWorkspace.platforms\" lists targets of {names}");
+    let list = list.as_array().with_context(what)?;
+    list.iter()
+        .map(|name| {
+            let name = name.as_str().with_context(what)?;
+            PLATFORMS
+                .into_iter()
+                .find(|os| os.name() == name)
+                .with_context(|| format!("{}: not {name:?}", what()))
+        })
+        .collect::<anyhow::Result<_>>()
+        .map(Some)
+}
+
+/// The target of the generated crate in `dir`: `ios-host` and `ios-app`
+/// (the simulator's and Mac Catalyst's too) are iOS's, `web` the web's.
+/// `None` for one every target uses (`describe`, `test`).
+pub(super) fn platform_of(dir: &str) -> Option<Os> {
+    PLATFORMS.into_iter().find(|os| {
+        dir.strip_prefix(os.name())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
 }
 
 /// Writes a crate in `ws`, the generated crates' directory in the app's

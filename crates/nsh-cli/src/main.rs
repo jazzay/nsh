@@ -1587,6 +1587,15 @@ fn run(mut command: Command) -> anyhow::Result<ExitCode> {
         Some(entry) => rust_app::of(host.as_deref().unwrap_or(entry), unify, target)?,
         None => None,
     };
+    // A host or runtime is built from the app's crates for its target;
+    // `nsh test` without `--target` runs headless, from the `test` crate.
+    let builds = match &command {
+        Command::Test { target, .. } => target.map(|t| t.os()),
+        _ => target,
+    };
+    if let (Some(app), Some(os)) = (&app, builds) {
+        app.require_platform(os)?;
+    }
     // `.nsh/types` declare the app's modules as every target has them: a
     // command that leaves some out keeps the ones written before.
     if types && let Some(entry) = command.entry_mut() {

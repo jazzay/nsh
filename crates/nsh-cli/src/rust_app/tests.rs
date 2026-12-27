@@ -1852,6 +1852,7 @@ fn app(dir: &Path, crates: &[(&str, PathBuf)], root: Option<RootConfig>) -> Rust
         dir: dir.to_owned(),
         workspace: dir.join(".nsh/rust"),
         cargo_root: None,
+        platforms: None,
         nsh: Nsh::Source(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")),
         watched: crates.iter().map(|c| c.dir.clone()).collect(),
         watch_ignored: Vec::new(),
@@ -5835,8 +5836,9 @@ fn workspace_carries_the_apps_patch_tables() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `"cargoWorkspace": true` makes the generated crates members of the
-/// workspace Cargo finds for the app; anything but a boolean is refused.
+/// `"cargoWorkspace": true` (or an object, listing targets) makes the
+/// generated crates members of the workspace Cargo finds for the app;
+/// anything else is refused.
 #[test]
 fn the_cargo_workspace_is_the_one_cargo_finds_for_the_app() {
     let dir = std::env::temp_dir().join(format!("nsh-cargo-workspace-{}", std::process::id()));
@@ -5851,6 +5853,8 @@ fn the_cargo_workspace_is_the_one_cargo_finds_for_the_app() {
     )
     .unwrap();
     assert_eq!(super::cargo_root(&app, &on).unwrap(), Some(dir.clone()));
+    let listed = serde_json::json!({ "cargoWorkspace": { "platforms": ["macos"] } });
+    assert_eq!(super::cargo_root(&app, &listed).unwrap(), Some(dir.clone()));
     for off in [
         serde_json::json!({}),
         serde_json::json!({ "cargoWorkspace": false }),
@@ -5936,6 +5940,89 @@ fn generated_into_the_app_s_workspace_the_crates_are_plain_members() {
     let gpui = app.dependencies_in(&app.cache().join("gpui"));
     let native = format!("path = {:?}", dir.join("native").to_string_lossy());
     assert!(gpui.contains(&native), "{gpui}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `"cargoWorkspace": { "platforms": […] }` names targets as `--target`
+/// does; without the list, every target's crates are written.
+#[test]
+fn the_app_s_workspace_lists_targets_by_their_names() {
+    use nsh_core::platform::Os;
+    let listed =
+        serde_json::json!({ "cargoWorkspace": { "platforms": ["macos", "ios", "linux"] } });
+    assert_eq!(
+        super::platforms(&listed).unwrap(),
+        Some(vec![Os::MacOs, Os::Ios, Os::Linux])
+    );
+    for every in [
+        serde_json::json!({ "cargoWorkspace": true }),
+        serde_json::json!({ "cargoWorkspace": {} }),
+    ] {
+        assert_eq!(super::platforms(&every).unwrap(), None);
+    }
+    for wrong in [
+        serde_json::json!({ "cargoWorkspace": { "platforms": ["macos", "ios-simulator"] } }),
+        serde_json::json!({ "cargoWorkspace": { "platforms": "macos" } }),
+    ] {
+        let error = format!("{:#}", super::platforms(&wrong).unwrap_err());
+        assert!(
+            error.contains("macos, ios, linux, windows, android, web"),
+            "{error}"
+        );
+    }
+    assert_eq!(super::platform_of("ios-app"), Some(Os::Ios));
+    assert_eq!(super::platform_of("web"), Some(Os::Web));
+    assert_eq!(super::platform_of("describe"), None);
+}
+
+/// Only the listed targets' crates are written in the app's workspace,
+/// and a target taken off the list loses its crates there; a command for
+/// a target off the list is refused.
+#[test]
+fn the_app_s_workspace_keeps_only_the_listed_targets_crates() {
+    use nsh_core::platform::Os;
+    let dir = std::env::temp_dir().join(format!("nsh-cargo-platforms-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let native = dir.join("native");
+    write_crate(&native, "app-native", "", "");
+    let mut app = app(&dir, &[("app-native", native)], None);
+    app.cargo_root = Some(dir.clone());
+    app.workspace = dir.join("nsh/app");
+    let ws = app.workspace.clone();
+    let members = || {
+        let mut names: Vec<String> = fs::read_dir(&ws)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+
+    app.write_workspace().unwrap();
+    assert_eq!(members().len(), 12, "{:?}", members());
+
+    app.platforms = Some(vec![Os::MacOs, Os::Ios, Os::Linux]);
+    app.write_workspace().unwrap();
+    assert_eq!(
+        members(),
+        [
+            "describe",
+            "ios-app",
+            "ios-host",
+            "linux-app",
+            "linux-host",
+            "macos-app",
+            "macos-host",
+            "test"
+        ]
+    );
+    app.require_platform(Os::MacOs).unwrap();
+    let error = app.require_platform(Os::Windows).unwrap_err().to_string();
+    assert!(
+        error.contains("add \"windows\" to nsh.json \"cargoWorkspace.platforms\""),
+        "{error}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
