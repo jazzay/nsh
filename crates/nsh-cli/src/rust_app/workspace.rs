@@ -252,6 +252,10 @@ incremental = false
     /// has any (built against a checkout, or a nightly with nshm), or at the
     /// release its generated crates ask crates.io for.
     pub(super) fn share_nsh(&self, ws: &Path) {
+        // The app's own workspace and lock are the user's to resolve.
+        if self.cargo_dir(ws) != ws {
+            return;
+        }
         let names = || -> Vec<&str> { NSH_CRATES.iter().chain(OWN_NSHM).copied().collect() };
         if self.nsh.source().is_some() || self.nightly_patched() {
             crate::nsh_lock::follow_patches(ws, &names(), VERSION);
@@ -346,10 +350,11 @@ incremental = false
                  //! output (nsh-core `ui::description`). A set `#[native_module]` split\n\
                  //! is made both ways, and its parts kept only when it registers the same.\n\n\
                  fn main() {{\n    \
-                 println!(\"{{}}\", nsh_core::element::description::describe_split(&[{}], &[{}]));\n}}\n{}{split_fns}{HACK_USE}",
+                 println!(\"{{}}\", nsh_core::element::description::describe_split(&[{}], &[{}]));\n}}\n{}{split_fns}{}",
                 calls.join(", "),
                 splits.join(", "),
-                self.app_sets("")
+                self.app_sets(""),
+                self.hack_use(),
             ),
         )
     }
@@ -384,9 +389,10 @@ incremental = false
                 "//! The app's headless runner (`nsh test`): its test files and the apps\n\
                  //! they open, with `nsh/base` and the app's Rust components.\n\n\
                  fn main() -> std::process::ExitCode {{\n    \
-                 nsh_testing::runner({}, {make_root})\n}}\n{}{root_fn}{HACK_USE}",
+                 nsh_testing::runner({}, {make_root})\n}}\n{}{root_fn}{}",
                 self.sets(),
                 self.app_sets(""),
+                self.hack_use(),
             ),
         )
     }
@@ -1104,6 +1110,11 @@ opt-level = \"s\"
         base: &str,
         gpui: bool,
     ) -> anyhow::Result<()> {
+        // Members of the app's own workspace: its manifest has the profiles
+        // and patches, and it is the user's.
+        if self.cargo_dir(ws) != ws {
+            return Ok(());
+        }
         let path = ws.join("Cargo.toml");
         let mut manifest = base.to_owned();
         // Code the app does not write is built as for release, once: nsh's
@@ -1339,7 +1350,7 @@ opt-level = \"s\"
         // The development hosts share the features of the describing
         // program and the headless runner ([`Self::unify_features`]).
         let (hack, hack_use) = if dir.ends_with("-host") && !dir.starts_with("gpui") {
-            (self.hack_dependency(), HACK_USE)
+            (self.hack_dependency(), self.hack_use())
         } else {
             (String::new(), "")
         };
@@ -1453,6 +1464,10 @@ opt-level = \"s\"
             .map(|c| {
                 if self.retargeted {
                     c.dependency_at(&self.workspace.join("app-crates").join(&c.package))
+                } else if self.cargo_root.is_some() {
+                    // From a generated crate's directory, one below the
+                    // workspace, so the app's workspace builds wherever it is.
+                    c.dependency_at(&relative_path(&self.workspace.join("crate"), &c.dir))
                 } else {
                     c.dependency()
                 }

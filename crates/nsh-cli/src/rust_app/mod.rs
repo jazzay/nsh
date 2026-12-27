@@ -182,9 +182,20 @@ pub(crate) fn nshm_linked_through_cargo(
 }
 
 impl RustApp {
-    /// The generated workspace (`<app>/.nsh/rust`).
-    pub(crate) fn workspace(&self) -> &Path {
-        &self.workspace
+    /// The manifest Cargo resolves the generated crates with: the generated
+    /// workspace's, or the app's own workspace's ([`Self::cargo_root`]).
+    pub(crate) fn manifest(&self) -> PathBuf {
+        self.cargo_dir(&self.workspace).join("Cargo.toml")
+    }
+
+    /// The directory of the Cargo workspace that builds `ws` (the generated
+    /// workspace, or GPUI's or the terminal's): the app's own workspace
+    /// root for the generated workspace when its crates are members there.
+    fn cargo_dir<'a>(&'a self, ws: &'a Path) -> &'a Path {
+        match &self.cargo_root {
+            Some(root) if ws == self.workspace => root,
+            _ => ws,
+        }
     }
 }
 
@@ -217,8 +228,14 @@ impl std::error::Error for Restart {}
 pub(crate) struct RustApp {
     /// The app's directory (its `nsh.json`'s), canonical.
     dir: PathBuf,
-    /// The generated workspace (`<app>/.nsh/rust`).
+    /// The generated workspace (`<app>/.nsh/rust`), or the directory of the
+    /// generated crates in the app's own Cargo workspace ([`Self::cargo_root`]).
     workspace: PathBuf,
+    /// The root of the app's own Cargo workspace, when `nsh.json`
+    /// `"cargoWorkspace"` makes the generated crates its members
+    /// (`<root>/nsh/<app>/<crate>`): no workspace manifest, lock, target
+    /// directory, profiles or hack of nsh's, only the app workspace's.
+    cargo_root: Option<PathBuf>,
     /// Where nsh's crates come from.
     nsh: Nsh,
     /// The crates `nsh.json` `"rust"` lists, in its order, then its nshm
@@ -347,6 +364,11 @@ impl RustApp {
             && (path.starts_with(target)
                 || fs::canonicalize(target).is_ok_and(|t| path.starts_with(t)))
         {
+            return false;
+        }
+        // Generated into the app's workspace, the crates may be below a
+        // watched directory, outside any `.nsh`.
+        if self.cargo_root.is_some() && path.starts_with(&self.workspace) {
             return false;
         }
         self.watched.iter().any(|dir| {

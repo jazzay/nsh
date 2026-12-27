@@ -63,7 +63,9 @@ impl RustApp {
     /// The target directory: `CARGO_TARGET_DIR` when it is set, as for any
     /// Cargo build (a directory several checkouts or CI jobs share), else
     /// the app's own `target` (the workspace is `<app>/.nsh/rust`), where its
-    /// crates build with `cargo` too.
+    /// crates build with `cargo` too. Generated into the app's workspace
+    /// (`<root>/nsh/<app>`), that is `<root>/target`, which Cargo picks
+    /// itself; one Cargo's configuration names is found after the build.
     pub(super) fn target_dir(&self) -> anyhow::Result<PathBuf> {
         target_dir(&self.workspace, env::var_os("CARGO_TARGET_DIR"))
     }
@@ -193,6 +195,12 @@ impl RustApp {
             artifact,
             what,
         } = *build;
+        // Members of the app's own workspace build there, in its target
+        // directory, with the `dev` and `release` it configures: nsh's
+        // profiles are in none of its manifests.
+        let cargo_dir = self.cargo_dir(workspace);
+        let member = cargo_dir != workspace;
+        let profile = profile.filter(|_| !member);
         crate::runtime::cross_build(&mut cmd, triple)?;
         set_deployment_target(&mut cmd, triple, &self.minimums, |name| {
             env::var_os(name).is_some()
@@ -206,8 +214,7 @@ impl RustApp {
             && ApplePlatform::of_triple(Some(triple)) == Some(ApplePlatform::Ios)
             && let Some((kind, dir)) = self.ios_binary(workspace, package)
         {
-            let meta =
-                crate::module_meta::for_ios_build(&self.workspace.join("Cargo.toml"), triple)?;
+            let meta = crate::module_meta::for_ios_build(&self.manifest(), triple)?;
             let package_id = PACKAGE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -217,10 +224,12 @@ impl RustApp {
         }
         cmd.arg("build")
             .arg("--manifest-path")
-            .arg(workspace.join("Cargo.toml"))
+            .arg(cargo_dir.join("Cargo.toml"))
             .args(["-p", package])
-            .args(extra)
-            .env("CARGO_TARGET_DIR", self.target_dir()?);
+            .args(extra);
+        if !member {
+            cmd.env("CARGO_TARGET_DIR", self.target_dir()?);
+        }
         if let Some(triple) = triple {
             cmd.args(["--target", triple]);
             if triple == "wasm32-unknown-unknown" {
@@ -254,7 +263,7 @@ impl RustApp {
         // development host this session started, which `nsh run` builds
         // anew while it runs. It is moved aside first ([`move_aside`]).
         let aside: Vec<(PathBuf, PathBuf)> = if cfg!(windows) {
-            [self.target_dir()?, workspace.join("target")]
+            [self.target_dir()?, cargo_dir.join("target")]
                 .into_iter()
                 .map(place)
                 .filter_map(|exe| move_aside(&exe).map(|old| (exe, old)))
@@ -266,7 +275,7 @@ impl RustApp {
             put_back(&aside);
             // An nshm built for another nsh fails on mismatched types deep
             // in its build: say which one instead.
-            if let Some(message) = workspace_stale_nsh_core(workspace, triple) {
+            if let Some(message) = workspace_stale_nsh_core(cargo_dir, triple) {
                 return Err(error.context(message));
             }
             // A development session that ran: a mistake in the code just
@@ -285,7 +294,7 @@ impl RustApp {
         }
         // Two nsh-core build side by side without an error, and calls into
         // the one that never started panic when the app runs.
-        if let Some(message) = linked_twice(workspace, triple) {
+        if let Some(message) = linked_twice(cargo_dir, triple) {
             bail!("{message}");
         }
         let target = self.target_dir()?;
@@ -296,9 +305,9 @@ impl RustApp {
         let root = if place(target.clone()).exists() {
             target
         } else {
-            cargo_target_directory(workspace)
+            cargo_target_directory(cargo_dir)
                 .into_iter()
-                .chain([workspace.join("target")])
+                .chain([cargo_dir.join("target")])
                 .find(|root| place(root.clone()).exists())
                 .with_context(|| {
                     format!(

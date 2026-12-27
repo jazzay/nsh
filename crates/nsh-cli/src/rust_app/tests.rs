@@ -1851,6 +1851,7 @@ fn app(dir: &Path, crates: &[(&str, PathBuf)], root: Option<RootConfig>) -> Rust
     RustApp {
         dir: dir.to_owned(),
         workspace: dir.join(".nsh/rust"),
+        cargo_root: None,
         nsh: Nsh::Source(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")),
         watched: crates.iter().map(|c| c.dir.clone()).collect(),
         watch_ignored: Vec::new(),
@@ -5832,4 +5833,101 @@ fn workspace_carries_the_apps_patch_tables() {
         "{manifest}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `"cargoWorkspace": true` makes the generated crates members of the
+/// workspace Cargo finds for the app; anything but a boolean is refused.
+#[test]
+fn the_cargo_workspace_is_the_one_cargo_finds_for_the_app() {
+    let dir = std::env::temp_dir().join(format!("nsh-cargo-workspace-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let app = dir.join("apps/grove");
+    fs::create_dir_all(&app).unwrap();
+    let on = serde_json::json!({ "cargoWorkspace": true });
+    assert!(super::cargo_root(&app, &on).is_err());
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"nsh/*/*\"]\n",
+    )
+    .unwrap();
+    assert_eq!(super::cargo_root(&app, &on).unwrap(), Some(dir.clone()));
+    for off in [
+        serde_json::json!({}),
+        serde_json::json!({ "cargoWorkspace": false }),
+    ] {
+        assert_eq!(super::cargo_root(&app, &off).unwrap(), None);
+    }
+    let path = serde_json::json!({ "cargoWorkspace": "." });
+    assert!(super::cargo_root(&app, &path).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The generated crates name the app's by paths relative to them, with
+/// `/` on every system.
+#[test]
+fn relative_paths_climb_to_the_common_directory() {
+    let member = Path::new("/w/nsh/app/describe");
+    assert_eq!(
+        super::relative_path(member, Path::new("/w")),
+        Path::new("../../..")
+    );
+    assert_eq!(
+        super::relative_path(member, Path::new("/w/apps/grove")),
+        Path::new("../../../apps/grove")
+    );
+    assert_eq!(
+        super::relative_path(Path::new("/w"), Path::new("/w")),
+        Path::new(".")
+    );
+}
+
+/// Generated into the app's own workspace, the crates are its plain
+/// members: relative paths to the app's crates, and no workspace
+/// manifest, lock or hack of nsh's. A crate is there before Cargo first
+/// reads the workspace, and none of them is the app's code to watch.
+#[test]
+fn generated_into_the_app_s_workspace_the_crates_are_plain_members() {
+    let dir = std::env::temp_dir().join(format!("nsh-cargo-members-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let native = dir.join("native");
+    write_crate(&native, "app-native", "", "");
+    let mut app = app(&dir, &[("app-native", native)], None);
+    app.cargo_root = Some(dir.clone());
+    app.workspace = dir.join("nsh/app");
+    app.watched = vec![dir.clone()];
+    let ws = app.workspace.clone();
+
+    super::write_first_member(&ws, &app.crates).unwrap();
+    let first = fs::read_to_string(ws.join("describe/Cargo.toml")).unwrap();
+    assert!(
+        first.contains("name = \"nsh-app-app-native-describe\""),
+        "{first}"
+    );
+    app.write_workspace().unwrap();
+    assert_eq!(app.manifest(), dir.join("Cargo.toml"));
+    for file in ["Cargo.toml", "Cargo.lock", "hack"] {
+        assert!(!ws.join(file).exists(), "{file}");
+    }
+    for member in ["describe", "test", "macos-host"] {
+        let manifest = fs::read_to_string(ws.join(member).join("Cargo.toml")).unwrap();
+        assert!(
+            manifest.contains("path = \"../../../native\""),
+            "{manifest}"
+        );
+        assert!(!manifest.contains("workspace-hack"), "{manifest}");
+        let main = fs::read_to_string(ws.join(member).join("main.rs")).unwrap();
+        assert!(!main.contains("workspace_hack"), "{main}");
+    }
+
+    // Members there already: nothing written over them.
+    fs::write(ws.join("describe/main.rs"), "kept").unwrap();
+    super::write_first_member(&ws, &app.crates).unwrap();
+    assert_eq!(
+        fs::read_to_string(ws.join("describe/main.rs")).unwrap(),
+        "kept"
+    );
+
+    assert!(!app.is_rust(&ws.join("describe/main.rs")));
+    assert!(app.is_rust(&dir.join("native/src/lib.rs")));
+    let _ = fs::remove_dir_all(&dir);
 }

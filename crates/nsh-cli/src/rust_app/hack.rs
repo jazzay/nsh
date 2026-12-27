@@ -336,12 +336,27 @@ pub(super) fn hack_spec(
 }
 
 impl RustApp {
+    /// Whether the generated crates have a hack: not as members of the
+    /// app's own workspace ([`RustApp::cargo_root`]), whose features
+    /// the user unifies (or not) as for any of its members.
+    fn has_hack(&self) -> bool {
+        self.cargo_root.is_none()
+    }
+
     /// The dependency on `<ws>/hack` ([`Self::unify_features`]).
     pub(super) fn hack_dependency(&self) -> String {
+        if !self.has_hack() {
+            return String::new();
+        }
         format!(
             "workspace-hack = {{ package = {:?}, path = \"../hack\" }}",
             self.bin("hack")
         )
+    }
+
+    /// The use of the hack in a generated `main.rs` ([`HACK_USE`]).
+    pub(super) fn hack_use(&self) -> &'static str {
+        if self.has_hack() { HACK_USE } else { "" }
     }
 
     /// Writes `<ws>/hack` with no dependencies, unless it is there under
@@ -349,6 +364,9 @@ impl RustApp {
     /// and one left from before they changed is no package the other
     /// members' `workspace-hack` dependency finds.
     pub(super) fn write_hack_placeholder(&self, ws: &Path) -> anyhow::Result<()> {
+        if !self.has_hack() {
+            return Ok(());
+        }
         let current = fs::read_to_string(ws.join("hack/Cargo.toml")).unwrap_or_default();
         let name = format!("\nname = {:?}\n", self.bin("hack"));
         if current.contains(&name) {
@@ -422,6 +440,9 @@ impl RustApp {
     /// use (WebKitGTK for Linux's web views) the hack never names
     /// ([`HOST_ONLY_FEATURES`]): `nsh test` builds without them.
     pub(super) fn unify_features(&self, ws: &Path) {
+        if !self.has_hack() {
+            return;
+        }
         if !self.unify {
             // Written only when it differs: a filled hack, or one under the
             // name of the app's former crates.

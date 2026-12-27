@@ -284,6 +284,10 @@ pub(crate) struct AppConfig {
     /// The app's Rust crate: its builds are the app's own (`rust_app.rs`).
     #[serde(default, rename = "rust")]
     _rust: Option<serde_json::Value>,
+    /// Its generated crates are members of its own Cargo workspace
+    /// (`rust_app::cargo_root`).
+    #[serde(default, rename = "cargoWorkspace")]
+    _cargo_workspace: Option<serde_json::Value>,
     /// The app's nshm, resolved and linked by `nshm/`.
     #[serde(default, rename = "dependencies")]
     _dependencies: Option<serde_json::Value>,
@@ -2498,7 +2502,7 @@ pub(crate) fn package(mut options: PackageOptions<'_>) -> anyhow::Result<()> {
     if let Some((triples, platform)) = options.target.module_meta_triples(options.arch)
         && let Some(app) = crate::rust_app::current()
     {
-        crate::module_meta::ModuleMeta::of_workspace(&app.workspace().join("Cargo.toml"), triples)?
+        crate::module_meta::ModuleMeta::of_workspace(&app.manifest(), triples)?
             .apply(&mut options.config, platform)?;
         match platform {
             crate::module_meta::Platform::Ios => options.config.ios.check(ApplePlatform::Ios)?,

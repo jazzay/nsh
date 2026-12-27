@@ -686,6 +686,7 @@ pub(crate) fn runner_only(entry: &Path) -> anyhow::Result<RustApp> {
     let app = RustApp {
         dir: dir.to_owned(),
         workspace: dir.join(".nsh/rust"),
+        cargo_root: None,
         nsh,
         crates: Vec::new(),
         watched,
@@ -721,6 +722,7 @@ pub(crate) fn for_crate(
     let app = RustApp {
         dir: dir.to_owned(),
         workspace: dir.join(".nsh/rust-describe"),
+        cargo_root: None,
         nsh,
         crates,
         watched,
@@ -765,6 +767,15 @@ pub(crate) fn of(
         Some(rust) => crates(dir, rust)?,
         None => Vec::new(),
     };
+    // Generated into the app's own workspace, which Cargo reads for the
+    // app's crates from here on.
+    let cargo_root = cargo_root(dir, &config)?;
+    let members = cargo_root
+        .as_ref()
+        .map(|root| root.join("nsh").join(dir.file_name().unwrap_or_default()));
+    if let Some(members) = &members {
+        write_first_member(members, &crates)?;
+    }
     // nsh's crates come from where the app's own crates take them; an
     // nshm's requirement on them is patched to that place. An app with
     // nshm only builds with this CLI's, as a TSX app's runner does
@@ -820,14 +831,19 @@ pub(crate) fn of(
     // Only installed nshm, with a released or nightly nsh: nothing of the
     // build is the app's, so every app with these nshm shares it.
     let installed = nsh_bundler::nshm::installed_dir().and_then(|d| dunce::canonicalize(d).ok());
-    let shared = rust.is_none()
+    let shared = cargo_root.is_none()
+        && rust.is_none()
         && !is_root(&entry)
         && matches!(nsh, Nsh::Registry | Nsh::Nightly(_))
         && !crates.is_empty()
         && crates
             .iter()
             .all(|c| installed.as_ref().is_some_and(|d| c.dir.starts_with(d)));
-    let workspace = if shared {
+    let workspace = if let Some(members) = members {
+        // One directory for every command: the app's workspace unifies the
+        // features of its members, so there is no hack to keep apart.
+        members
+    } else if shared {
         // Another target can still link a local crate and use the app's
         // workspace, including its Cargo.lock and built host.
         let workspace = shared_workspace(&crates, unify, &minimums)?;
@@ -859,6 +875,7 @@ pub(crate) fn of(
     let app = RustApp {
         dir: dir.to_owned(),
         workspace,
+        cargo_root,
         nsh,
         crates,
         watched,
@@ -876,7 +893,9 @@ pub(crate) fn of(
     // Seed before write_workspace invokes Cargo for patches and feature
     // unification. If staging or publishing fails, Cargo can still resolve
     // the workspace from scratch.
+    // The app's own workspace has its lock already.
     if !retargeted
+        && app.cargo_root.is_none()
         && let Some(root) = &app_root
         && let Err(error) = seed_lock(&app.workspace, root)
     {
@@ -884,6 +903,81 @@ pub(crate) fn of(
     }
     app.write_workspace()?;
     Ok(Some(app))
+}
+
+/// The root of the app's own Cargo workspace when `config` (`nsh.json` of
+/// the app in `dir`) says `"cargoWorkspace": true`: the generated crates are
+/// then its members, `nsh/<app>/<crate>`, which it lists (`"nsh/*/*"`).
+/// It is the workspace Cargo finds for `dir`.
+pub(super) fn cargo_root(
+    dir: &Path,
+    config: &serde_json::Value,
+) -> anyhow::Result<Option<PathBuf>> {
+    match config.get("cargoWorkspace") {
+        None | Some(serde_json::Value::Bool(false)) => Ok(None),
+        Some(serde_json::Value::Bool(true)) => {
+            owning_workspace_root(dir).map(Some).with_context(|| {
+                format!(
+                    "nsh.json: \"cargoWorkspace\": no Cargo workspace at or above {}",
+                    dir.display()
+                )
+            })
+        }
+        Some(_) => bail!("nsh.json: \"cargoWorkspace\" is true or false"),
+    }
+}
+
+/// Writes a crate in `ws`, the generated crates' directory in the app's
+/// own workspace, when it has none yet: Cargo takes a member glob that
+/// matches nothing (`nsh/*/*`) for a path and fails to read the workspace,
+/// the app's crates among it, before the generated crates are written. It
+/// is the describing program's, which [`RustApp::write_describe`] writes
+/// over.
+pub(super) fn write_first_member(ws: &Path, crates: &[AppCrate]) -> anyhow::Result<()> {
+    let written = fs::read_dir(ws).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.path().join("Cargo.toml").is_file())
+    });
+    if written {
+        return Ok(());
+    }
+    let packages: Vec<&str> = crates.iter().map(|c| c.package.as_str()).collect();
+    let name = bin_name(&packages, "describe");
+    write(&ws.join("describe/main.rs"), "fn main() {}\n")?;
+    write(
+        &ws.join("describe/Cargo.toml"),
+        &format!(
+            "[package]\nname = {name:?}\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
+             [[bin]]\nname = {name:?}\npath = \"main.rs\"\n"
+        ),
+    )
+}
+
+/// `to` relative to the directory `from`, both absolute, with `/` on every
+/// system: the generated crates name the app's this way, so the app's
+/// workspace builds wherever it is checked out. `to` itself on another
+/// drive.
+pub(super) fn relative_path(from: &Path, to: &Path) -> PathBuf {
+    let common = from
+        .components()
+        .zip(to.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == 0 {
+        return to.to_owned();
+    }
+    let up = from.components().skip(common).map(|_| "..".to_owned());
+    let down = to
+        .components()
+        .skip(common)
+        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+    let parts: Vec<String> = up.chain(down).collect();
+    PathBuf::from(if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    })
 }
 
 /// The crates `rust` (`nsh.json` `"rust"` of the app in `dir`) lists: a

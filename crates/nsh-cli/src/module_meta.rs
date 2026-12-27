@@ -767,7 +767,7 @@ fn read_dev_host(triple: &str) -> ModuleMeta {
     let Some(app) = crate::rust_app::current() else {
         return ModuleMeta::default();
     };
-    match ModuleMeta::cached(&app.workspace().join("Cargo.toml"), &[triple]) {
+    match ModuleMeta::cached(&app.manifest(), &[triple]) {
         Ok(meta) => (*meta).clone(),
         Err(error) => {
             ui::warn(format!(
