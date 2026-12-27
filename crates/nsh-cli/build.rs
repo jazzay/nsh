@@ -113,10 +113,14 @@ fn main() {
         if nightly { "nightly" } else { "stable" }
     );
     let version = env::var("CARGO_PKG_VERSION").expect("package version");
+    // This build generates into an app's own Cargo workspace (nsh.json
+    // "cargoWorkspace"): `nsh -V` says so, as a release of the same version
+    // would not know the key. Shown only: versions compare by the crate's.
+    let feature = "cargo-workspace";
     let version = if nightly {
-        format!("{version} ({revision} nightly {})", build_date())
+        format!("{version} ({revision} {feature} nightly {})", build_date())
     } else {
-        format!("{version} ({revision})")
+        format!("{version} ({revision} {feature})")
     };
     println!("cargo:rustc-env=NSH_VERSION_TEXT={version}");
 }
