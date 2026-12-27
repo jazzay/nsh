@@ -5890,6 +5890,53 @@ fn the_cargo_workspace_is_the_one_of_the_app_s_crates() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// An app whose Rust is only nshm it lists by path (`"dependencies"`)
+/// generates into their workspace; nshm of another workspace are refused.
+#[test]
+fn the_cargo_workspace_of_an_app_with_nshm_by_path_is_theirs() {
+    let dir = std::env::temp_dir().join(format!("nsh-cargo-nshm-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let game = dir.join("apps/game");
+    fs::create_dir_all(&game).unwrap();
+    let entry = game.join("App.tsx");
+    fs::write(&entry, "").unwrap();
+    fs::write(
+        game.join("nsh.json"),
+        r#"{ "cargoWorkspace": { "platforms": ["macos"] }, "dependencies": {
+            "engine": { "path": "../../crates/engine" },
+            "game-native": { "path": "ext/game-native" }
+        } }"#,
+    )
+    .unwrap();
+    let module =
+        |name: &str| format!("#[native_module(\"{name}\")]\nfn native(r: &mut Registry) {{}}\n");
+    write_crate(&dir.join("crates/engine"), "engine", &module("engine"), "");
+    let native = game.join("ext/game-native");
+    write_crate(&native, "game-native", &module("game-native"), "");
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\", \"apps/*/ext/*\", \"nsh/*/*\"]\nresolver = \"3\"\n",
+    )
+    .unwrap();
+    let dir = dunce::canonicalize(&dir).unwrap();
+
+    let app = super::of(&entry, false, Some(nsh_core::platform::Os::MacOs))
+        .unwrap()
+        .unwrap();
+    assert_eq!(app.cargo_root.as_deref(), Some(dir.as_path()));
+    assert_eq!(app.workspace, dir.join("nsh/game"));
+
+    // The app's own crate in a workspace of its own.
+    let manifest = fs::read_to_string(native.join("Cargo.toml")).unwrap();
+    fs::write(native.join("Cargo.toml"), manifest + "\n[workspace]\n").unwrap();
+    let error = format!(
+        "{:#}",
+        super::of(&entry, false, Some(nsh_core::platform::Os::MacOs)).unwrap_err()
+    );
+    assert!(error.contains("different Cargo workspaces"), "{error}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Apps generated into one workspace each name their crates after their
 /// folder there, so their packages and binaries never clash.
 #[test]

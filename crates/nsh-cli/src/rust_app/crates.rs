@@ -772,14 +772,13 @@ pub(crate) fn of(
         None => Vec::new(),
     };
     // Generated into the app's own workspace, which Cargo reads for the
-    // app's crates from here on.
-    let cargo_root = cargo_root(&config, &crates)?;
-    let platforms = platforms(&config)?;
-    let members = cargo_root
-        .as_ref()
-        .map(|root| root.join("nsh").join(dir.file_name().unwrap_or_default()));
-    if let Some(members) = &members {
-        write_first_member(members)?;
+    // app's crates from here on: for nsh's own nshm, resolving below, it
+    // reads the "rust" crates.
+    let members_of = |root: &Path| root.join("nsh").join(dir.file_name().unwrap_or_default());
+    if !crates.is_empty()
+        && let Some(root) = cargo_root(&config, &crates)?
+    {
+        write_first_member(&members_of(&root))?;
     }
     // nsh's crates come from where the app's own crates take them; an
     // nshm's requirement on them is patched to that place. An app with
@@ -797,6 +796,21 @@ pub(crate) fn of(
     let modules = crate::nshm::crates(dir, &config, &nsh_of, target)?;
     if rust.is_none() && modules.is_empty() {
         return Ok(None);
+    }
+    // The nshm the app lists by path are its own crates too, and an app
+    // may have no others; installed nshm belong to every app.
+    let installed = nsh_bundler::nshm::installed_dir().and_then(|d| dunce::canonicalize(d).ok());
+    let local: Vec<AppCrate> = crates
+        .iter()
+        .chain(modules.iter().map(|(_, c)| c))
+        .filter(|c| !c.is_nsh() && !installed.as_ref().is_some_and(|d| c.dir.starts_with(d)))
+        .cloned()
+        .collect();
+    let cargo_root = cargo_root(&config, &local)?;
+    let platforms = platforms(&config)?;
+    let members = cargo_root.as_deref().map(members_of);
+    if let Some(members) = &members {
+        write_first_member(members)?;
     }
     let nsh = nsh_of()?;
     // nsh's own nshm are linked as nsh's crates are, never patched.
@@ -835,7 +849,6 @@ pub(crate) fn of(
     let ios_simulator = IosSimulatorConfig::of(&entry, Some(&config));
     // Only installed nshm, with a released or nightly nsh: nothing of the
     // build is the app's, so every app with these nshm shares it.
-    let installed = nsh_bundler::nshm::installed_dir().and_then(|d| dunce::canonicalize(d).ok());
     let shared = cargo_root.is_none()
         && rust.is_none()
         && !is_root(&entry)
@@ -914,9 +927,9 @@ pub(crate) fn of(
 /// The root of the app's own Cargo workspace when `config` (`nsh.json`)
 /// says `"cargoWorkspace": true`: the generated crates are then its
 /// members, `nsh/<app>/<crate>`, which it lists (`"nsh/*/*"`). It is the
-/// workspace of the app's `"rust"` crates, `crates`, which need one: an
-/// app may use crates of another app's directory, and their workspace
-/// already resolves them.
+/// workspace of the app's own crates, `crates` (its `"rust"` crates and
+/// the nshm it lists by path), which need one: an app may use crates of
+/// another app's directory, and their workspace already resolves them.
 pub(super) fn cargo_root(
     config: &serde_json::Value,
     crates: &[AppCrate],
@@ -939,10 +952,10 @@ pub(super) fn cargo_root(
             match roots.as_slice() {
                 [root] => Ok(Some(root.clone())),
                 [] => bail!(
-                    "nsh.json: \"cargoWorkspace\" generates into the Cargo workspace of the app's \"rust\" crates, and it lists none"
+                    "nsh.json: \"cargoWorkspace\" generates into the Cargo workspace of the app's crates (\"rust\", or nshm by path), and it lists none"
                 ),
                 _ => bail!(
-                    "nsh.json: \"cargoWorkspace\": the app's \"rust\" crates belong to different Cargo workspaces ({}): list crates of one",
+                    "nsh.json: \"cargoWorkspace\": the app's crates (\"rust\", and nshm by path) belong to different Cargo workspaces ({}): list crates of one",
                     roots
                         .iter()
                         .map(|r| r.display().to_string())
