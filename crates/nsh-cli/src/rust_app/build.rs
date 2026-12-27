@@ -505,7 +505,7 @@ impl RustApp {
             .args(["-f", "{p}|{f}", "-p", &self.bin("rust-windows")])
             .args(self.rust_runner_args(Platform::Windows, true))
             .arg("--manifest-path")
-            .arg(self.workspace.join("Cargo.toml"));
+            .arg(self.manifest());
         if let Some(triple) = Platform::Windows.triple() {
             cmd.args(["--target", triple]);
         }

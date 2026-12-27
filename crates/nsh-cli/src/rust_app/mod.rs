@@ -197,6 +197,19 @@ impl RustApp {
             _ => ws,
         }
     }
+
+    /// Where nsh keeps what is not one of the generated crates: the
+    /// description and its lock, GPUI's and the terminal's workspaces.
+    /// That is the generated workspace, or `<app>/.nsh/rust` when the
+    /// crates are members of the app's workspace ([`Self::cargo_root`]):
+    /// `nsh/<app>` then holds only crates, the same on every run and
+    /// machine, and none of them a workspace of its own.
+    fn cache(&self) -> PathBuf {
+        match &self.cargo_root {
+            Some(_) => self.dir.join(".nsh/rust"),
+            None => self.workspace.clone(),
+        }
+    }
 }
 
 /// The app of this command, if it has Rust crates of its own.
@@ -501,7 +514,7 @@ impl RustApp {
         // there, removing the former file first, so between this build and
         // the run below the program may be missing (#5950). Building,
         // stamping and running it hold the workspace's describe lock.
-        let _lock = lock_file(&self.workspace.join(DESCRIBE_LOCK))?;
+        let _lock = lock_file(&self.cache().join(DESCRIBE_LOCK))?;
         let program = self.build_profiled(
             &self.workspace,
             &self.bin("describe"),
@@ -511,7 +524,7 @@ impl RustApp {
             &[],
             &what,
         )?;
-        let cache = self.workspace.join("description.json");
+        let cache = self.cache().join("description.json");
         let stamp = stamp(&program)?;
         let cached = fs::read_to_string(&cache).ok().and_then(|text| {
             let cached: serde_json::Value = serde_json::from_str(&text).ok()?;

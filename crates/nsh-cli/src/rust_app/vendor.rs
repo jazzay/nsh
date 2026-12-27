@@ -158,7 +158,7 @@ impl RustApp {
         cmd.arg("vendor")
             .arg("--versioned-dirs")
             .arg("--manifest-path")
-            .arg(self.workspace.join("Cargo.toml"));
+            .arg(self.manifest());
         for manifest in manifests {
             cmd.arg("--sync").arg(manifest);
         }

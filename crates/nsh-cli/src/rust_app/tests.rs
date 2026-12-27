@@ -5929,5 +5929,12 @@ fn generated_into_the_app_s_workspace_the_crates_are_plain_members() {
 
     assert!(!app.is_rust(&ws.join("describe/main.rs")));
     assert!(app.is_rust(&dir.join("native/src/lib.rs")));
+
+    // What is no crate stays out of `nsh/<app>`: the description, and
+    // GPUI's workspace, which names the app's crates as they are.
+    assert_eq!(app.cache(), dir.join(".nsh/rust"));
+    let gpui = app.dependencies_in(&app.cache().join("gpui"));
+    let native = format!("path = {:?}", dir.join("native").to_string_lossy());
+    assert!(gpui.contains(&native), "{gpui}");
     let _ = fs::remove_dir_all(&dir);
 }
