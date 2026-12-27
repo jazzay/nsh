@@ -311,7 +311,9 @@ impl RustApp {
             .arg(cargo_dir.join("Cargo.toml"))
             .args(["-p", package])
             .args(extra);
-        if !member {
+        if member {
+            cmd.args(self.paired(package, triple, release));
+        } else {
             cmd.env("CARGO_TARGET_DIR", self.target_dir()?);
         }
         if let Some(triple) = triple {
@@ -412,6 +414,48 @@ impl RustApp {
             once.record(&path, &dirs);
         }
         Ok(path)
+    }
+
+    /// The rest of the one Cargo call that builds the describing program and
+    /// this machine's development host in the app's own workspace, when
+    /// `package` is one of them and the command builds both ([`Self::unify`]):
+    /// `-p` for the other, and the host's features. Cargo resolves features
+    /// per call: built apart, the host's features would fork the crates they
+    /// reach, the app's own among them, into a second build on every Rust
+    /// edit. The host resolves the same features either way, so a plain
+    /// `cargo build -p` of the host shares this build.
+    ///
+    /// None for a release host (the describing program builds as `dev`),
+    /// another target, or Windows, which cannot replace a host that runs
+    /// while the describing program builds again.
+    pub(super) fn paired(&self, package: &str, triple: Option<&str>, release: bool) -> Vec<String> {
+        let host = if cfg!(target_os = "macos") {
+            "macos-host"
+        } else if cfg!(target_os = "linux") {
+            "linux-host"
+        } else {
+            return Vec::new();
+        };
+        if !self.unify || self.root.is_some() || triple.is_some() || release || !self.writes(host) {
+            return Vec::new();
+        }
+        let describe = self.bin("describe");
+        let host = self.bin(host);
+        if package == describe {
+            let mut args = vec!["-p".to_owned(), host];
+            if cfg!(target_os = "linux") {
+                args.extend(
+                    dev_host_web_view(|| may_make_web_view(self), crate::runtime::linux_web_views)
+                        .into_iter()
+                        .map(str::to_owned),
+                );
+            }
+            args
+        } else if package == host {
+            vec!["-p".to_owned(), describe]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The development host (`runner` false) or release runner of the app,

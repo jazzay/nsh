@@ -6058,6 +6058,34 @@ fn the_app_s_workspace_lists_targets_by_their_names() {
     assert_eq!(super::platform_of("describe"), None);
 }
 
+/// In the app's own workspace, the describing program and this machine's
+/// development host build in one Cargo call, so Cargo resolves their
+/// features once: each names the other. Not for a release host, another
+/// target, a command that builds no host, or a workspace without the host.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_describing_program_and_the_host_build_in_one_call() {
+    use nsh_core::platform::Os;
+    let mut app = app(Path::new("/repo/apps/demo"), &[], None);
+    app.cargo_root = Some(PathBuf::from("/repo"));
+    app.workspace = PathBuf::from("/repo/nsh/demo");
+    let describe = app.bin("describe");
+    let host = app.bin("macos-host");
+    assert_eq!(app.paired(&describe, None, false), ["-p", host.as_str()]);
+    assert_eq!(app.paired(&host, None, false), ["-p", describe.as_str()]);
+    assert!(app.paired(&app.bin("test"), None, false).is_empty());
+    assert!(app.paired(&host, None, true).is_empty());
+    assert!(
+        app.paired(&describe, Some("aarch64-apple-ios"), false)
+            .is_empty()
+    );
+    app.platforms = Some(vec![Os::Ios]);
+    assert!(app.paired(&describe, None, false).is_empty());
+    app.platforms = None;
+    app.unify = false;
+    assert!(app.paired(&describe, None, false).is_empty());
+}
+
 /// Only the listed targets' crates are written in the app's workspace,
 /// and a target taken off the list loses its crates there; a command for
 /// a target off the list is refused.
